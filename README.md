@@ -34,6 +34,43 @@ For PipeWire sources, `xusb-recorder` uses `pw-cat` to capture raw multichannel 
 go build ./cmd/xusb-recorder
 ```
 
+## Download Release Binary
+
+Prebuilt static binaries are published on the rolling `latest` release page:
+
+```text
+https://github.com/silaeder-labs/yet-another-x32-recorder/releases/tag/latest
+```
+
+Download the archive matching your OS and CPU architecture, then extract it and run `xusb-recorder` from the extracted directory.
+
+Linux x86_64 example:
+
+```sh
+curl -LO https://github.com/silaeder-labs/yet-another-x32-recorder/releases/download/latest/xusb-recorder-linux-amd64.tar.gz
+curl -LO https://github.com/silaeder-labs/yet-another-x32-recorder/releases/download/latest/SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS
+tar -xzf xusb-recorder-linux-amd64.tar.gz
+./xusb-recorder-linux-amd64/xusb-recorder --list
+```
+
+Windows x86_64 example from PowerShell:
+
+```powershell
+Invoke-WebRequest -Uri https://github.com/silaeder-labs/yet-another-x32-recorder/releases/download/latest/xusb-recorder-windows-amd64.zip -OutFile xusb-recorder-windows-amd64.zip
+Expand-Archive .\xusb-recorder-windows-amd64.zip .
+.\xusb-recorder-windows-amd64\xusb-recorder.exe --help
+```
+
+Release asset names use this format:
+
+```text
+xusb-recorder-<os>-<arch>.tar.gz
+xusb-recorder-windows-<arch>.zip
+```
+
+Examples include `xusb-recorder-linux-amd64.tar.gz`, `xusb-recorder-linux-arm64.tar.gz`, `xusb-recorder-darwin-arm64.tar.gz`, and `xusb-recorder-windows-amd64.zip`.
+
 ## Flag Style
 
 - One-character flags use one dash, for example `-o`, `-a`, `-v`, `-l`.

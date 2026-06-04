@@ -27,7 +27,7 @@ jobs:
         run: go test ./...
 
   release:
-    name: Build rolling release
+    name: Build rolling release assets
     needs: test
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
@@ -42,8 +42,40 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Build xusb-recorder
-        run: go build -trimpath -ldflags "-s -w" -o xusb-recorder ./cmd/xusb-recorder
+      - name: Build static binaries
+        run: |
+          set -euo pipefail
+
+          mkdir -p dist
+          go tool dist list | while IFS=/ read -r goos goarch; do
+            case "${goos}/${goarch}" in
+              aix/*|android/*|ios/*|js/*|wasip1/*)
+                continue
+                ;;
+            esac
+
+            name="xusb-recorder-${goos}-${goarch}"
+            binary="${name}/xusb-recorder"
+            archive="${name}.tar.gz"
+            if [ "${goos}" = "windows" ]; then
+              binary="${name}/xusb-recorder.exe"
+              archive="${name}.zip"
+            fi
+
+            mkdir -p "dist/${name}"
+            echo "building ${goos}/${goarch}"
+            CGO_ENABLED=0 GOOS="${goos}" GOARCH="${goarch}" \
+              go build -trimpath -ldflags "-s -w -buildid=" -o "dist/${binary}" ./cmd/xusb-recorder
+
+            if [ "${goos}" = "windows" ]; then
+              (cd dist && zip -qr "${archive}" "${name}")
+            else
+              tar -C dist -czf "dist/${archive}" "${name}"
+            fi
+            rm -rf "dist/${name}"
+          done
+
+          (cd dist && sha256sum * > SHA256SUMS)
 
       - name: Update latest tag
         run: |
@@ -59,7 +91,7 @@ jobs:
               --title "Latest xusb-recorder build" \
               --notes "Rolling release rebuilt from the latest branch push."
 
-      - name: Upload release binary
+      - name: Upload release assets
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload latest xusb-recorder --clobber
+        run: gh release upload latest dist/* --clobber

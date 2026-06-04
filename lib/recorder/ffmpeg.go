@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -100,7 +99,7 @@ func (r *Recorder) runALSA(ctx context.Context, stdout, stderr io.Writer) error 
 	name, args, _ := CaptureCommand(r.config)
 	arecord := exec.Command(name, args...)
 	arecord.Stderr = stderr
-	arecord.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	configureProcessGroup(arecord)
 
 	ffmpeg := r.Command(ctx)
 	ffmpeg.Stdout = stdout
@@ -113,7 +112,7 @@ func (r *Recorder) runPipeWire(ctx context.Context, stdout, stderr io.Writer) er
 	name, args, _ := CaptureCommand(r.config)
 	pw := exec.Command(name, args...)
 	pw.Stderr = stderr
-	pw.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	configureProcessGroup(pw)
 
 	ffmpeg := r.Command(ctx)
 	ffmpeg.Stdout = stdout
@@ -152,7 +151,7 @@ func runCapturePipeline(ctx context.Context, capture, ffmpeg *exec.Cmd, stderr i
 
 	select {
 	case err := <-ffmpegDone:
-		_ = stopProcessGroup(capture, syscall.SIGTERM)
+		_ = stopProcessGroup(capture, gracefulStopSignal)
 		<-done
 		<-meterDone
 		if err != nil {
@@ -160,15 +159,15 @@ func runCapturePipeline(ctx context.Context, capture, ffmpeg *exec.Cmd, stderr i
 		}
 		return nil
 	case <-ctx.Done():
-		_ = stopProcessGroup(capture, syscall.SIGTERM)
-		_ = stopProcessGroup(ffmpeg, syscall.SIGINT)
+		_ = stopProcessGroup(capture, gracefulStopSignal)
+		_ = stopProcessGroup(ffmpeg, interruptStopSignal)
 	}
 
 	select {
 	case <-done:
 		<-meterDone
 	case <-time.After(5 * time.Second):
-		_ = stopProcessGroup(capture, syscall.SIGKILL)
+		_ = stopProcessGroup(capture, immediateStopSignal)
 		<-done
 		<-meterDone
 	}
@@ -180,7 +179,7 @@ func runCapturePipeline(ctx context.Context, capture, ffmpeg *exec.Cmd, stderr i
 		}
 		return nil
 	case <-time.After(10 * time.Second):
-		_ = stopProcessGroup(ffmpeg, syscall.SIGTERM)
+		_ = stopProcessGroup(ffmpeg, gracefulStopSignal)
 	}
 
 	select {
@@ -190,7 +189,7 @@ func runCapturePipeline(ctx context.Context, capture, ffmpeg *exec.Cmd, stderr i
 		}
 		return nil
 	case <-time.After(5 * time.Second):
-		_ = stopProcessGroup(ffmpeg, syscall.SIGKILL)
+		_ = stopProcessGroup(ffmpeg, immediateStopSignal)
 		return ctx.Err()
 	}
 }
@@ -445,7 +444,7 @@ func runFFmpegProcess(ctx context.Context, cmd *exec.Cmd) error {
 }
 
 func runFFmpegProcessStart(cmd *exec.Cmd) error {
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	configureProcessGroup(cmd)
 	return cmd.Start()
 }
 
@@ -457,7 +456,7 @@ func waitFFmpegAfterStop(ctx context.Context, cmd *exec.Cmd, done <-chan error) 
 		}
 		return err
 	case <-time.After(10 * time.Second):
-		_ = stopProcessGroup(cmd, syscall.SIGTERM)
+		_ = stopProcessGroup(cmd, gracefulStopSignal)
 	}
 
 	select {
@@ -467,16 +466,9 @@ func waitFFmpegAfterStop(ctx context.Context, cmd *exec.Cmd, done <-chan error) 
 		}
 		return err
 	case <-time.After(5 * time.Second):
-		_ = stopProcessGroup(cmd, syscall.SIGKILL)
+		_ = stopProcessGroup(cmd, immediateStopSignal)
 		return ctx.Err()
 	}
-}
-
-func stopProcessGroup(cmd *exec.Cmd, signal syscall.Signal) error {
-	if cmd.Process == nil {
-		return nil
-	}
-	return syscall.Kill(-cmd.Process.Pid, signal)
 }
 
 func pipeWireChannelMap(channels int) string {
