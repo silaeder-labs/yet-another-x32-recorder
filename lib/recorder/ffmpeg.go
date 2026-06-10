@@ -40,6 +40,9 @@ func (r *Recorder) CaptureCommand() (string, []string, bool) {
 }
 
 func CaptureCommand(config Config) (string, []string, bool) {
+	if !config.AudioEnabled {
+		return "", nil, false
+	}
 	switch config.AudioBackend {
 	case "alsa":
 		return "arecord", []string{
@@ -67,6 +70,7 @@ func CaptureCommand(config Config) (string, []string, bool) {
 }
 
 func (r *Recorder) Run(ctx context.Context, stdout, stderr io.Writer) error {
+	fmt.Fprintf(stderr, "ffmpeg args: %s\n", strings.Join(r.Args(), " "))
 	if r.config.OutputExists == "append" {
 		return r.runAppend(ctx, stdout, stderr)
 	}
@@ -76,6 +80,15 @@ func (r *Recorder) Run(ctx context.Context, stdout, stderr io.Writer) error {
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
+	}
+	if !r.config.AudioEnabled {
+		cmd := r.Command(ctx)
+		cmd.Stdout = stdout
+		cmd.Stderr = stderr
+		if err := runFFmpeg(ctx, cmd); err != nil {
+			return fmt.Errorf("ffmpeg failed: %w", err)
+		}
+		return nil
 	}
 	if r.config.AudioBackend == "alsa" {
 		return r.runALSA(ctx, stdout, stderr)
@@ -493,8 +506,6 @@ func alsaSampleFormat(format string) string {
 }
 
 func BuildFFmpegArgs(c Config) []string {
-	audioInputFormat := rawFFmpegSampleFormat(c.AudioSampleFormat)
-	audioInput := "pipe:0"
 	overwriteFlag := "-y"
 	if c.OutputExists == "fail" {
 		overwriteFlag = "-n"
@@ -503,28 +514,38 @@ func BuildFFmpegArgs(c Config) []string {
 	args := []string{
 		"-hide_banner",
 		overwriteFlag,
-		"-thread_queue_size", "4096",
-		"-f", audioInputFormat,
 	}
-	if c.AudioBackend == "pipewire" || c.AudioBackend == "alsa" {
+	if c.AudioEnabled {
+		audioInputFormat := rawFFmpegSampleFormat(c.AudioSampleFormat)
+		audioInput := "pipe:0"
 		args = append(args,
-			"-ar", strconv.Itoa(c.SampleRate),
-			"-ac", strconv.Itoa(c.AudioChannels),
-			"-i", audioInput,
+			"-thread_queue_size", "4096",
+			"-f", audioInputFormat,
 		)
-	} else {
-		args = append(args,
-			"-sample_format", c.AudioSampleFormat,
-			"-channels", strconv.Itoa(c.AudioChannels),
-			"-sample_rate", strconv.Itoa(c.SampleRate),
-			"-i", audioInput,
-		)
+		if c.AudioBackend == "pipewire" || c.AudioBackend == "alsa" {
+			args = append(args,
+				"-ar", strconv.Itoa(c.SampleRate),
+				"-ac", strconv.Itoa(c.AudioChannels),
+				"-i", audioInput,
+			)
+		} else {
+			args = append(args,
+				"-sample_format", c.AudioSampleFormat,
+				"-channels", strconv.Itoa(c.AudioChannels),
+				"-sample_rate", strconv.Itoa(c.SampleRate),
+				"-i", audioInput,
+			)
+		}
 	}
 
 	for _, source := range c.VideoSources {
+		source = normalizeVideoSourceFormat(source)
 		args = append(args, "-thread_queue_size", "1024")
 		if source.InputFormat != "" {
 			args = append(args, "-f", source.InputFormat)
+		}
+		if source.PixelFormat != "" {
+			args = append(args, "-input_format", ffmpegVideoPixelFormat(source.PixelFormat))
 		}
 		if source.FrameRate != "" {
 			args = append(args, "-framerate", source.FrameRate)
@@ -535,13 +556,13 @@ func BuildFFmpegArgs(c Config) []string {
 		args = append(args, "-i", source.Device)
 	}
 
-	if shouldSplitFLAC(c) {
+	if c.AudioEnabled && shouldSplitFLAC(c) {
 		args = append(args, "-filter_complex", audioSplitFilter(c.AudioChannels, effectiveAudioChannelOffset(c), c.SampleRate))
 		for i := 0; i < c.AudioChannels; i++ {
 			args = append(args, "-map", fmt.Sprintf("[a%d]", i))
 		}
 		args = append(args, "-c:a", c.AudioCodec)
-	} else {
+	} else if c.AudioEnabled {
 		args = append(args,
 			"-map", "0:a:0",
 			"-c:a", c.AudioCodec,
@@ -552,7 +573,10 @@ func BuildFFmpegArgs(c Config) []string {
 	}
 
 	for i := range c.VideoSources {
-		inputIndex := i + 1
+		inputIndex := i
+		if c.AudioEnabled {
+			inputIndex++
+		}
 		args = append(args, "-map", fmt.Sprintf("%d:v:0", inputIndex))
 	}
 
@@ -570,6 +594,37 @@ func BuildFFmpegArgs(c Config) []string {
 	)
 
 	return args
+}
+
+func ffmpegVideoPixelFormat(format string) string {
+	switch strings.ToLower(strings.TrimSpace(format)) {
+	case "bgr3":
+		return "bgr24"
+	default:
+		return format
+	}
+}
+
+func normalizeVideoSourceFormat(source VideoSource) VideoSource {
+	format := strings.Trim(strings.ToLower(strings.TrimSpace(source.InputFormat)), "'")
+	source.PixelFormat = strings.Trim(strings.ToLower(strings.TrimSpace(source.PixelFormat)), "'")
+	source.InputFormat = format
+	switch format {
+	case "":
+		source.InputFormat = "v4l2"
+	case "v4l2":
+	case "bgr3", "mjpg", "mjpeg", "yuyv", "yuyv422", "uyvy", "nv12":
+		if source.PixelFormat == "" {
+			source.PixelFormat = format
+		}
+		source.InputFormat = "v4l2"
+	default:
+		if source.PixelFormat == "" {
+			source.PixelFormat = format
+		}
+		source.InputFormat = "v4l2"
+	}
+	return source
 }
 
 func rawFFmpegSampleFormat(format string) string {

@@ -74,7 +74,7 @@ func TestBuildFFmpegArgsWithVideoSources(t *testing.T) {
 	config := DefaultConfig()
 	config.OutputPath = "take.mkv"
 	config.VideoSources = []VideoSource{
-		{Device: "/dev/video0", InputFormat: "v4l2", FrameRate: "30", Size: "1920x1080"},
+		{Device: "/dev/video0", InputFormat: "v4l2", PixelFormat: "bgr3", FrameRate: "30", Size: "1920x1080"},
 		{Device: "/dev/video2", InputFormat: "v4l2"},
 	}
 
@@ -82,7 +82,7 @@ func TestBuildFFmpegArgsWithVideoSources(t *testing.T) {
 	want := []string{
 		"-hide_banner", "-y", "-thread_queue_size", "4096",
 		"-f", "s32le", "-ar", "48000", "-ac", "32", "-i", "pipe:0",
-		"-thread_queue_size", "1024", "-f", "v4l2", "-framerate", "30", "-video_size", "1920x1080", "-i", "/dev/video0",
+		"-thread_queue_size", "1024", "-f", "v4l2", "-input_format", "bgr24", "-framerate", "30", "-video_size", "1920x1080", "-i", "/dev/video0",
 		"-thread_queue_size", "1024", "-f", "v4l2", "-i", "/dev/video2",
 	}
 	want = append(want, wantMonoFLACSplitArgs(32, 0, 48000)...)
@@ -125,6 +125,66 @@ func TestBuildFFmpegArgsSmallFLACStreamIsNotSplit(t *testing.T) {
 		"-hide_banner", "-y", "-thread_queue_size", "4096",
 		"-f", "s32le", "-ar", "48000", "-ac", "8", "-i", "pipe:0",
 		"-map", "0:a:0", "-c:a", "flac",
+		"-f", "matroska", "take.mkv",
+	}
+
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("args mismatch\ngot:  %#v\nwant: %#v", got, want)
+	}
+}
+
+func TestBuildFFmpegArgsVideoOnly(t *testing.T) {
+	config := DefaultConfig()
+	config.OutputPath = "take.mkv"
+	config.AudioEnabled = false
+	config.VideoSources = []VideoSource{{Device: "/dev/video2", InputFormat: "v4l2", PixelFormat: "bgr3"}}
+
+	got := BuildFFmpegArgs(config)
+	want := []string{
+		"-hide_banner", "-y",
+		"-thread_queue_size", "1024", "-f", "v4l2", "-input_format", "bgr24", "-i", "/dev/video2",
+		"-map", "0:v:0",
+		"-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+		"-f", "matroska", "take.mkv",
+	}
+
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("args mismatch\ngot:  %#v\nwant: %#v", got, want)
+	}
+}
+
+func TestBuildFFmpegArgsNormalizesPixelFormatInputFormat(t *testing.T) {
+	config := DefaultConfig()
+	config.OutputPath = "take.mkv"
+	config.AudioEnabled = false
+	config.VideoSources = []VideoSource{{Device: "/dev/video2", InputFormat: "bgr3"}}
+
+	got := BuildFFmpegArgs(config)
+	want := []string{
+		"-hide_banner", "-y",
+		"-thread_queue_size", "1024", "-f", "v4l2", "-input_format", "bgr24", "-i", "/dev/video2",
+		"-map", "0:v:0",
+		"-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+		"-f", "matroska", "take.mkv",
+	}
+
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("args mismatch\ngot:  %#v\nwant: %#v", got, want)
+	}
+}
+
+func TestBuildFFmpegArgsNormalizesUnknownCameraFormatAsPixelFormat(t *testing.T) {
+	config := DefaultConfig()
+	config.OutputPath = "take.mkv"
+	config.AudioEnabled = false
+	config.VideoSources = []VideoSource{{Device: "/dev/video2", InputFormat: " BGR3 "}}
+
+	got := BuildFFmpegArgs(config)
+	want := []string{
+		"-hide_banner", "-y",
+		"-thread_queue_size", "1024", "-f", "v4l2", "-input_format", "bgr24", "-i", "/dev/video2",
+		"-map", "0:v:0",
+		"-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
 		"-f", "matroska", "take.mkv",
 	}
 

@@ -7,15 +7,17 @@ import (
 )
 
 type VideoSource struct {
-	Device      string
-	InputFormat string
-	FrameRate   string
-	Size        string
+	Device      string `json:"device" yaml:"device"`
+	InputFormat string `json:"inputFormat" yaml:"inputFormat"`
+	PixelFormat string `json:"pixelFormat" yaml:"pixelFormat"`
+	FrameRate   string `json:"frameRate" yaml:"frameRate"`
+	Size        string `json:"size" yaml:"size"`
 }
 
 type Config struct {
 	OutputPath         string
 	OutputExists       string
+	AudioEnabled       bool
 	AudioBackend       string
 	AudioDevice        string
 	AudioChannels      int
@@ -34,6 +36,7 @@ type Config struct {
 func DefaultConfig() Config {
 	return Config{
 		OutputExists:       "overwrite",
+		AudioEnabled:       true,
 		AudioBackend:       "alsa",
 		AudioDevice:        "hw:XUSB",
 		AudioChannels:      32,
@@ -60,6 +63,15 @@ func (c Config) Validate() error {
 		errs = append(errs, errors.New("output exists behavior is required"))
 	default:
 		errs = append(errs, fmt.Errorf("unsupported output exists behavior %q", c.OutputExists))
+	}
+	if !c.AudioEnabled {
+		if len(c.VideoSources) == 0 {
+			errs = append(errs, errors.New("audio or video source is required"))
+		}
+		if strings.TrimSpace(c.FFmpegPath) == "" {
+			errs = append(errs, errors.New("ffmpeg path is required"))
+		}
+		return errors.Join(errs...)
 	}
 	if strings.TrimSpace(c.AudioDevice) == "" {
 		errs = append(errs, errors.New("audio device is required"))

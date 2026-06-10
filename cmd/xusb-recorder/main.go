@@ -41,6 +41,8 @@ func main() {
 	var videos videoList
 	var printOnly bool
 	var listOnly bool
+	var apiOnly bool
+	var apiAddr string
 
 	config := defaults
 	flags := flag.NewFlagSet(os.Args[0], flag.ExitOnError)
@@ -58,9 +60,11 @@ func main() {
 	flags.StringVar(&config.VideoPreset, "video-preset", defaults.VideoPreset, "video encoder preset")
 	flags.IntVar(&config.VideoCRF, "video-crf", defaults.VideoCRF, "video CRF, 0-51 for libx264/libx265")
 	flags.StringVar(&config.FFmpegPath, "ffmpeg", defaults.FFmpegPath, "ffmpeg executable path")
-	flags.Var(&videos, "video", "video source spec: device[,format=v4l2][,fps=30][,size=1920x1080]. Repeat for multiple sources")
+	flags.Var(&videos, "video", "video source spec: device[,format=v4l2][,pixel_format=bgr3][,fps=30][,size=1920x1080]. Repeat for multiple sources")
 	flags.BoolVar(&printOnly, "print", false, "print ffmpeg command without running it")
 	flags.BoolVar(&listOnly, "list", false, "list available audio and video capture devices")
+	flags.BoolVar(&apiOnly, "api", false, "run HTTP REST API instead of recording")
+	flags.StringVar(&apiAddr, "api-addr", ":8080", "HTTP REST API listen address")
 
 	if err := validateFlagPrefixes(os.Args[1:]); err != nil {
 		fatal(err)
@@ -81,6 +85,12 @@ func main() {
 	}
 
 	config.VideoSources = videos
+	if apiOnly {
+		if err := runAPI(apiAddr, config); err != nil {
+			fatal(err)
+		}
+		return
+	}
 
 	rec, err := recorder.New(config)
 	if err != nil {
@@ -542,20 +552,39 @@ func printVideoArgHints(device, output string) {
 
 func videoArgHints(device, output string) []string {
 	var hints []string
+	currentPixelFormat := ""
 	currentSize := ""
 	for _, line := range strings.Split(output, "\n") {
+		if pixelFormat, ok := parseVideoPixelFormat(line); ok {
+			currentPixelFormat = pixelFormat
+			currentSize = ""
+			continue
+		}
 		if size, ok := parseVideoSize(line); ok {
 			currentSize = size
 			continue
 		}
 		if fps, ok := parseVideoFPS(line); ok && currentSize != "" {
-			hints = append(hints, fmt.Sprintf("--video %s,size=%s,fps=%s", shellQuote(device), currentSize, fps))
+			parts := []string{"--video", shellQuote(device)}
+			if currentPixelFormat != "" {
+				parts = append(parts, "pixel_format="+currentPixelFormat)
+			}
+			parts = append(parts, "size="+currentSize, "fps="+fps)
+			hints = append(hints, strings.Join(parts[:2], " ")+","+strings.Join(parts[2:], ","))
 			if len(hints) >= 40 {
 				return append(uniqueStrings(hints), "...more modes available above")
 			}
 		}
 	}
 	return uniqueStrings(hints)
+}
+
+func parseVideoPixelFormat(line string) (string, bool) {
+	pixelFormat, emulated, ok := parseVideoFormatLine(line)
+	if !ok || !emulated {
+		return "", false
+	}
+	return pixelFormat, true
 }
 
 func parseVideoSize(line string) (string, bool) {
@@ -663,6 +692,8 @@ func parseVideoSource(value string) (recorder.VideoSource, error) {
 		switch key {
 		case "format":
 			source.InputFormat = val
+		case "pixel_format", "input_format":
+			source.PixelFormat = val
 		case "fps", "framerate":
 			source.FrameRate = val
 		case "size", "video_size":
@@ -672,7 +703,137 @@ func parseVideoSource(value string) (recorder.VideoSource, error) {
 		}
 	}
 
-	return source, nil
+	return withDefaultVideoMode(normalizeVideoSourceFormat(source)), nil
+}
+
+func withDefaultVideoMode(source recorder.VideoSource) recorder.VideoSource {
+	if source.Device == "" {
+		return source
+	}
+	output, ok := silentCommandOutput("v4l2-ctl", "--device", source.Device, "--list-formats-ext")
+	if !ok {
+		output = ""
+	}
+	return withDefaultVideoModeFromOutput(source, output, videoDeviceName(source.Device))
+}
+
+func withDefaultVideoModeFromOutput(source recorder.VideoSource, output, deviceName string) recorder.VideoSource {
+	modes := defaultVideoModes(output, deviceName)
+	if len(modes) == 0 {
+		return source
+	}
+	mode := preferredVideoMode(modes)
+	if source.PixelFormat == "" {
+		source.PixelFormat = mode.PixelFormat
+	}
+	if source.Size == "" {
+		source.Size = mode.Size
+	}
+	if source.FrameRate == "" {
+		source.FrameRate = mode.FrameRate
+	}
+	return source
+}
+
+func defaultVideoModes(output, deviceName string) []videoMode {
+	modes := parseVideoModes(output)
+	if isUSBVideoName(deviceName) && !hasVideoPixelFormat(modes, "bgr3") {
+		modes = append([]videoMode{{PixelFormat: "bgr3", Emulated: true}}, modes...)
+	}
+	return modes
+}
+
+type videoMode struct {
+	PixelFormat string
+	Size        string
+	FrameRate   string
+	Emulated    bool
+}
+
+func parseVideoModes(output string) []videoMode {
+	var modes []videoMode
+	currentFormat := ""
+	currentEmulated := false
+	currentSize := ""
+	for _, line := range strings.Split(output, "\n") {
+		if pixelFormat, emulated, ok := parseVideoFormatLine(line); ok {
+			currentFormat = pixelFormat
+			currentEmulated = emulated
+			currentSize = ""
+			continue
+		}
+		if size, ok := parseVideoSize(line); ok {
+			currentSize = size
+			continue
+		}
+		if fps, ok := parseVideoFPS(line); ok && currentFormat != "" && currentSize != "" {
+			modes = append(modes, videoMode{PixelFormat: currentFormat, Size: currentSize, FrameRate: fps, Emulated: currentEmulated})
+		}
+	}
+	return modes
+}
+
+func hasVideoPixelFormat(modes []videoMode, pixelFormat string) bool {
+	for _, mode := range modes {
+		if mode.PixelFormat == pixelFormat {
+			return true
+		}
+	}
+	return false
+}
+
+func preferredVideoMode(modes []videoMode) videoMode {
+	for _, mode := range modes {
+		if mode.Emulated && mode.PixelFormat == "bgr3" {
+			return mode
+		}
+	}
+	for _, mode := range modes {
+		if mode.PixelFormat == "bgr3" {
+			return mode
+		}
+	}
+	return modes[0]
+}
+
+func parseVideoFormatLine(line string) (string, bool, bool) {
+	matches := regexp.MustCompile(`'([^']+)'`).FindStringSubmatch(line)
+	if len(matches) == 0 || !strings.Contains(line, "]:") {
+		return "", false, false
+	}
+	return strings.ToLower(matches[1]), strings.Contains(strings.ToLower(line), "emulated"), true
+}
+
+func videoDeviceName(device string) string {
+	output, ok := silentCommandOutput("v4l2-ctl", "--list-devices")
+	if !ok {
+		return ""
+	}
+	return parseVideoDeviceName(output, device)
+}
+
+func parseVideoDeviceName(output, device string) string {
+	currentName := ""
+	for _, line := range strings.Split(output, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			currentName = ""
+			continue
+		}
+		if !strings.HasPrefix(line, "\t") && strings.HasSuffix(trimmed, ":") {
+			currentName = strings.TrimSuffix(trimmed, ":")
+			continue
+		}
+		if trimmed == device {
+			return currentName
+		}
+	}
+	return ""
+}
+
+func isUSBVideoName(name string) bool {
+	normalized := strings.ToLower(strings.Join(strings.Fields(name), " "))
+	return strings.Contains(normalized, "usb video")
 }
 
 func shellJoin(args []string) string {

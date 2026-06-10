@@ -1,0 +1,350 @@
+openapi: 3.0.3
+info:
+  title: xusb-recorder API
+  version: 1.0.0
+paths:
+  /:
+    get:
+      summary: Open simple API test UI
+      responses:
+        "200":
+          description: HTML UI
+          content:
+            text/html: {}
+  /ui:
+    get:
+      summary: Open simple API test UI
+      responses:
+        "200":
+          description: HTML UI
+          content:
+            text/html: {}
+  /api/devices:
+    get:
+      summary: Get available audio and video devices
+      responses:
+        "200":
+          description: Device list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DevicesResponse"
+  /api/record/audio:
+    get:
+      summary: Get sound input selected for recording
+      responses:
+        "200":
+          description: Recording sound input config
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RecordAudio"
+    post:
+      summary: Add or replace sound input to record
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RecordAudioRequest"
+      responses:
+        "200":
+          description: Recording sound input config
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RecordAudio"
+    delete:
+      summary: Remove sound input from record
+      responses:
+        "200":
+          description: Recording sound input config
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RecordAudio"
+  /api/record/devices:
+    get:
+      summary: List cameras added to record
+      responses:
+        "200":
+          description: Configured video sources
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/VideoSource"
+    post:
+      summary: Add or replace a camera to record
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VideoSource"
+      responses:
+        "200":
+          description: Camera replaced
+        "201":
+          description: Camera added
+    delete:
+      summary: Remove a camera from record
+      parameters:
+        - name: device
+          in: query
+          required: true
+          schema:
+            type: string
+          example: /dev/video2
+      responses:
+        "200":
+          description: Camera removed
+  /api/record/start:
+    post:
+      summary: Start recording
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StartRequest"
+      responses:
+        "202":
+          description: Recording started
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RecordStatus"
+  /api/record/stop:
+    post:
+      summary: Stop recording
+      responses:
+        "200":
+          description: Recording stopped
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RecordStatus"
+  /api/record/status:
+    get:
+      summary: Get recording status
+      responses:
+        "200":
+          description: Recording status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RecordStatus"
+  /api/stream/audio:
+    get:
+      summary: Get sound from selected channels as WAV stream
+      parameters:
+        - name: channels
+          in: query
+          schema:
+            type: string
+          example: "1,2"
+      responses:
+        "200":
+          description: WAV stream
+          content:
+            audio/wav: {}
+  /api/stream/video:
+    get:
+      summary: Get video from selected camera as fragmented MP4 stream
+      parameters:
+        - name: device
+          in: query
+          schema:
+            type: string
+          example: /dev/video2
+        - name: index
+          in: query
+          schema:
+            type: integer
+            default: 0
+        - name: input_format
+          in: query
+          schema:
+            type: string
+          example: v4l2
+        - name: pixel_format
+          in: query
+          schema:
+            type: string
+          example: bgr3
+        - name: frame_rate
+          in: query
+          schema:
+            type: string
+          example: "30"
+        - name: size
+          in: query
+          schema:
+            type: string
+          example: 1920x1080
+      responses:
+        "200":
+          description: Fragmented MP4 stream
+          content:
+            video/mp4: {}
+  /swagger/doc.json:
+    get:
+      summary: Get OpenAPI document as JSON
+      responses:
+        "200":
+          description: OpenAPI JSON
+  /swagger/{path}:
+    get:
+      summary: Open Swagger UI asset
+      parameters:
+        - name: path
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Swagger UI asset
+components:
+  schemas:
+    DevicesResponse:
+      type: object
+      required: [audio, video]
+      properties:
+        audio:
+          type: array
+          items:
+            $ref: "#/components/schemas/AudioDevice"
+        video:
+          type: array
+          items:
+            $ref: "#/components/schemas/VideoDevice"
+    AudioDevice:
+      type: object
+      properties:
+        kind:
+          type: string
+          enum: [alsa, pipewire]
+        name:
+          type: string
+        device:
+          type: string
+        description:
+          type: string
+        channels:
+          type: integer
+        sample_rate:
+          type: integer
+        sample_format:
+          type: string
+        hints:
+          type: array
+          items:
+            type: string
+    VideoDevice:
+      type: object
+      properties:
+        path:
+          type: string
+        modes:
+          type: array
+          items:
+            type: string
+        raw:
+          type: string
+    VideoSource:
+      type: object
+      required: [device]
+      properties:
+        device:
+          type: string
+          example: /dev/video2
+        inputFormat:
+          type: string
+          example: v4l2
+        pixelFormat:
+          type: string
+          example: bgr3
+        frameRate:
+          type: string
+          example: "30"
+        size:
+          type: string
+          example: 1920x1080
+    RecordAudioRequest:
+      type: object
+      required: [backend, device]
+      properties:
+        backend:
+          type: string
+          enum: [alsa, pipewire]
+        device:
+          type: string
+          example: hw:2,0
+        channels:
+          type: integer
+          example: 32
+        sample_rate:
+          type: integer
+          example: 48000
+        sample_format:
+          type: string
+          example: s32
+    RecordAudio:
+      allOf:
+        - $ref: "#/components/schemas/RecordAudioRequest"
+        - type: object
+          properties:
+            enabled:
+              type: boolean
+    StartRequest:
+      type: object
+      properties:
+        output_path:
+          type: string
+          example: session.mkv
+        output_exists:
+          type: string
+          enum: [fail, overwrite, append]
+        audio_backend:
+          type: string
+          enum: [alsa, pipewire]
+        audio_device:
+          type: string
+        audio_channels:
+          type: integer
+        audio_sample_format:
+          type: string
+        sample_rate:
+          type: integer
+        audio_codec:
+          type: string
+        video_codec:
+          type: string
+        video_preset:
+          type: string
+        video_crf:
+          type: integer
+        ffmpeg_path:
+          type: string
+    RecordStatus:
+      type: object
+      properties:
+        running:
+          type: boolean
+        started_at:
+          type: string
+          format: date-time
+        last_error:
+          type: string
+        output:
+          type: string
+        ffmpeg:
+          type: array
+          items:
+            type: string
+        stderr:
+          type: string
+        stdout:
+          type: string
